@@ -1,0 +1,18 @@
+# .NET
+bin/
+obj/
+*.user
+*.suo
+.vs/
+.vscode/
+.idea/
+
+# Mevzuly çıktıları
+drafts/
+
+# Gizli bilgiler
+appsettings.Development.json
+appsettings.*.local.json
+secrets.json
+*.env
+.env
