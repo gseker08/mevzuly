@@ -1,10 +1,12 @@
-using System.Text.Json;
 using Microsoft.Extensions.Configuration;
 
 // Mevzuly komutları:
-//   dotnet run -- whoami                     Instagram token ve user id kontrolü
-//   dotnet run -- refresh                    60 günlük Instagram token'ını yeniler
-//   dotnet run -- draft                      RSS -> Gemini/Claude -> taslak + 1080x1080 kart görselleri (drafts/ klasörüne)
+//   dotnet run -- serve                    Servis: 08-23 arası 3 saatte bir haber turu + onay/yayın
+//   dotnet run -- round                    Tek bir haber turunu hemen çalıştır (onaya gönderir)
+//   dotnet run -- list                     Onay bekleyen gönderiler
+//   dotnet run -- approve <id> | reject <id>   Konsoldan onay/ret
+//   dotnet run -- telegram-chatid          Telegram chat id'ni bulur
+//   dotnet run -- whoami | refresh         Instagram token kontrol / yenileme
 //   dotnet run -- publish <jpegUrl> <caption>  Tek görsel yayınlar
 
 var config = new ConfigurationBuilder()
@@ -13,13 +15,48 @@ var config = new ConfigurationBuilder()
     .AddEnvironmentVariables()
     .Build();
 
-using var http = new HttpClient();
+using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(3) };
 http.DefaultRequestHeaders.UserAgent.ParseAdd("MevzulyBot/1.0");
 
+var store = new StateStore(Path.Combine("data", "state.json"));
 string command = args.Length > 0 ? args[0] : "";
 
 switch (command)
 {
+    case "serve":
+    {
+        var cts = new CancellationTokenSource();
+        Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
+        var channel = Channel();
+        int[] hours = config.GetSection("Schedule:Hours").Get<int[]>() ?? [8, 11, 14, 17, 20, 23];
+        var tz = Scheduler.FindTimeZone(config["Schedule:TimeZone"] ?? "Europe/Istanbul");
+        await new Scheduler(Pipeline(channel), channel, hours, tz).RunAsync(cts.Token);
+        break;
+    }
+
+    case "round":
+    case "draft":
+        await Pipeline(Channel()).RunRoundAsync();
+        break;
+
+    case "list":
+        foreach (var p in store.Load().Posts.Where(p => p.Status == PostStatus.Pending))
+            Console.WriteLine($"{p.Id}  [{p.Draft.Category}] {p.Draft.Headline}  ({p.ImagePath})");
+        break;
+
+    case "approve" when args.Length >= 2:
+    case "reject" when args.Length >= 2:
+    {
+        bool ok = store.Update(s => MevzulyPipeline.SetDecision(s, args[1], command == "approve"));
+        Console.WriteLine(ok ? $"{args[1]}: {command} kaydedildi. Servis çalışıyorsa 30 sn içinde işlenir."
+                             : $"{args[1]} bulunamadı ya da zaten karara bağlanmış.");
+        break;
+    }
+
+    case "telegram-chatid":
+        await TelegramApprovalChannel.PrintChatIdsAsync(http, Required("Telegram:BotToken"));
+        break;
+
     case "whoami":
         Console.WriteLine(await Instagram().WhoAmIAsync());
         break;
@@ -29,63 +66,52 @@ switch (command)
         break;
 
     case "publish" when args.Length >= 3:
-        var mediaId = await Instagram().PublishImageAsync(args[1], args[2]);
-        Console.WriteLine($"Yayınlandı! Media id: {mediaId}");
-        break;
-
-    case "draft":
-        await DraftAsync();
+        Console.WriteLine($"Yayınlandı! Media id: {await Instagram().PublishImageAsync(args[1], args[2])}");
         break;
 
     default:
-        Console.WriteLine("Komutlar: whoami | refresh | draft | publish <jpegUrl> <caption>");
+        Console.WriteLine("Komutlar: serve | round | list | approve <id> | reject <id> | telegram-chatid | whoami | refresh | publish <jpegUrl> <caption>");
         break;
 }
 
-async Task DraftAsync()
+// ---- kurulum yardımcıları ----
+
+string Required(string key) =>
+    string.IsNullOrWhiteSpace(config[key]) ? throw new Exception($"Ayar eksik: {key} (dotnet user-secrets set \"{key}\" \"...\")") : config[key]!;
+
+IApprovalChannel Channel() => (config["Approval:Channel"] ?? "Telegram") switch
 {
-    var news = config.GetSection("News");
-    string[] feeds = news.GetSection("Feeds").Get<string[]>() ?? [];
-    int postsPerRun = news.GetValue("PostsPerRun", 5);
-    int maxAgeHours = news.GetValue("MaxAgeHours", 12);
+    "Console" => new ConsoleApprovalChannel(),
+    _ => new TelegramApprovalChannel(http, Required("Telegram:BotToken"), long.Parse(Required("Telegram:ChatId"))),
+};
 
-    var items = await NewsFetcher.FetchAsync(feeds, TimeSpan.FromHours(maxAgeHours), http);
-    Console.WriteLine($"{items.Count} haber toplandı.");
-    if (items.Count == 0) return;
+INewsEditor Editor() => (config["Editor:Provider"] ?? "Gemini") switch
+{
+    "Claude" => new ClaudeEditor(Required("Anthropic:ApiKey"), config["Anthropic:Model"] ?? "claude-opus-5-5"),
+    _ => new GeminiEditor(http, Required("Gemini:ApiKey"), config["Gemini:Model"] ?? "gemini-2.5-flash"),
+};
 
-    INewsEditor editor = (config["Editor:Provider"] ?? "Gemini") switch
+MevzulyPipeline Pipeline(IApprovalChannel channel) => new(
+    new PipelineOptions
     {
-        "Claude" => new ClaudeEditor(
-            config["Anthropic:ApiKey"] ?? throw new Exception("Anthropic:ApiKey eksik"),
-            config["Anthropic:Model"] ?? "claude-opus-5-5"),
-        _ => new GeminiEditor(http,
-            config["Gemini:ApiKey"] ?? throw new Exception("Gemini:ApiKey eksik"),
-            config["Gemini:Model"] ?? "gemini-2.5-flash"),
-    };
-
-    var drafts = await editor.CreateDraftsAsync(items, postsPerRun);
-
-    string folder = Path.Combine("drafts", $"{DateTime.Now:yyyy-MM-dd_HHmm}");
-    Directory.CreateDirectory(folder);
-    string path = Path.Combine(folder, "posts.json");
-    await File.WriteAllTextAsync(path, JsonSerializer.Serialize(drafts,
-        new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
-
-    var renderer = new CardRenderer(config["Card:FontFamily"] ?? "Arial", config["Card:FontPath"]);
-    foreach (var (d, i) in drafts.Posts.Select((d, i) => (d, i + 1)))
-    {
-        string imagePath = Path.Combine(folder, $"post{i}.jpg");
-        await renderer.RenderAsync(d, imagePath);
-        Console.WriteLine($"\n#{i} [{d.Category}] {d.Headline}\n   Görsel: {imagePath}\n---\n{d.FullCaption}");
-    }
-    Console.WriteLine($"\nTaslaklar kaydedildi: {path}");
-}
+        Feeds = config.GetSection("News:Feeds").Get<string[]>() ?? [],
+        PostsPerRound = config.GetValue("News:PostsPerRound", 2),
+        MaxAgeHours = config.GetValue("News:MaxAgeHours", 6),
+        ApprovalExpireHours = config.GetValue("Schedule:ApprovalExpireHours", 6),
+    },
+    http,
+    Editor(),
+    new CardRenderer(config["Card:FontFamily"] ?? "Arial", config["Card:FontPath"]),
+    channel,
+    new ImgBBHost(http, config["ImgBB:ApiKey"] ?? ""),
+    Instagram(),
+    store);
 
 InstagramClient Instagram()
 {
     var ig = config.GetSection("Instagram");
     return new InstagramClient(http,
         $"{ig["BaseUrl"]}/{ig["ApiVersion"]}",
-        ig["AccessToken"] ?? throw new Exception("Instagram:AccessToken eksik"),
+        ig["AccessToken"] ?? "",
         ig["IgUserId"] ?? "");
 }

@@ -4,14 +4,14 @@ using System.Text.Json;
 // Google Gemini API (ücretsiz katman) - REST ile, ek paket gerekmez.
 public class GeminiEditor(HttpClient http, string apiKey, string model) : INewsEditor
 {
-    public async Task<DraftBatch> CreateDraftsAsync(IReadOnlyList<NewsItem> items, int count)
+    public async Task<DraftBatch> CreateDraftsAsync(IReadOnlyList<NewsItem> items, int count, IReadOnlyList<string>? recentHeadlines = null)
     {
         var body = new
         {
             systemInstruction = new { parts = new[] { new { text = EditorPrompt.System } } },
             contents = new[]
             {
-                new { role = "user", parts = new[] { new { text = EditorPrompt.BuildUserMessage(items, count) } } }
+                new { role = "user", parts = new[] { new { text = EditorPrompt.BuildUserMessage(items, count, recentHeadlines) } } }
             },
             generationConfig = new
             {
