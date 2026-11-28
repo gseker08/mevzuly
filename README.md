@@ -1,6 +1,6 @@
 # Mevzuly
 
-Instagram haber sayfası için otomatik içerik hattı (.NET 8):
+Instagram haber sayfası için otomatik içerik hattı (.NET 10):
 
 RSS haberleri → Gemini (ücretsiz) veya Claude ile seçme/özetleme → 1080x1080 haber kartı (SkiaSharp) → Instagram Graph API ile yayın.
 
