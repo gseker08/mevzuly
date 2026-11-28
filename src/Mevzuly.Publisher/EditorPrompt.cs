@@ -11,6 +11,7 @@ public record PostDraft(
     [property: JsonPropertyName("source_url")] string SourceUrl)
 {
     // Instagram'a gidecek son metin
+    [JsonIgnore]
     public string FullCaption => $"{Caption}\n\n{string.Join(' ', Hashtags)}";
 }
 
@@ -19,7 +20,7 @@ public record DraftBatch([property: JsonPropertyName("posts")] List<PostDraft> P
 // Gemini / Claude ortak arayüz
 public interface INewsEditor
 {
-    Task<DraftBatch> CreateDraftsAsync(IReadOnlyList<NewsItem> items, int count);
+    Task<DraftBatch> CreateDraftsAsync(IReadOnlyList<NewsItem> items, int count, IReadOnlyList<string>? recentHeadlines = null);
 }
 
 public static class EditorPrompt
@@ -50,10 +51,16 @@ public static class EditorPrompt
         - source_name ve source_url: Haberin verilen kaynağı ve linki, değiştirmeden.
         """;
 
-    public static string BuildUserMessage(IReadOnlyList<NewsItem> items, int count)
+    public static string BuildUserMessage(IReadOnlyList<NewsItem> items, int count, IReadOnlyList<string>? recentHeadlines = null)
     {
         var sb = new StringBuilder();
         sb.AppendLine($"Bugün {DateTime.Now:dd MMMM yyyy HH:mm}. Aşağıdaki haberlerden en fazla {count} gönderi hazırla.\n");
+        if (recentHeadlines is { Count: > 0 })
+        {
+            sb.AppendLine("Son 24 saatte zaten hazırlanan başlıklar (aynı olayı tekrar seçme):");
+            foreach (var h in recentHeadlines) sb.AppendLine($"- {h}");
+            sb.AppendLine();
+        }
         for (int i = 0; i < items.Count; i++)
         {
             var n = items[i];

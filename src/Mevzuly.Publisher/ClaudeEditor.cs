@@ -39,7 +39,7 @@ public class ClaudeEditor(string apiKey, string model) : INewsEditor
         ["additionalProperties"] = El(false),
     };
 
-    public async Task<DraftBatch> CreateDraftsAsync(IReadOnlyList<NewsItem> items, int count)
+    public async Task<DraftBatch> CreateDraftsAsync(IReadOnlyList<NewsItem> items, int count, IReadOnlyList<string>? recentHeadlines = null)
     {
         var response = await _client.Messages.Create(new MessageCreateParams
         {
@@ -51,7 +51,7 @@ public class ClaudeEditor(string apiKey, string model) : INewsEditor
                 Effort = Effort.Medium,
                 Format = new JsonOutputFormat { Schema = Schema },
             },
-            Messages = [new UserMessageParam { Content = EditorPrompt.BuildUserMessage(items, count) }],
+            Messages = [new UserMessageParam { Content = EditorPrompt.BuildUserMessage(items, count, recentHeadlines) }],
         });
 
         if (response.StopReason == "refusal")
